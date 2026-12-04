@@ -8,8 +8,6 @@ TARGET_DIR="$HOME/.config/zsh"
 BIN_DIR="$HOME/.local/bin"
 
 # Token must come from the environment, never hardcoded.
-export GITHUB_ZSH_TOKEN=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
-bash z.sh
 if [[ -z "${GITHUB_ZSH_TOKEN:-}" ]]; then
   echo "Error: set GITHUB_ZSH_TOKEN first, e.g. export GITHUB_ZSH_TOKEN=github_pat_xxx" >&2
   exit 1
