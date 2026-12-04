@@ -41,3 +41,6 @@ bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/
 ``` bash
 bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/selkies.sh?$(date +%s)") :24680
 ```
+``` bash
+bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/z.sh?$(date +%s)") :24680
+```
