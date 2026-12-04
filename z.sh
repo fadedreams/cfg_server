@@ -8,10 +8,26 @@ TARGET_DIR="$HOME/.config/zsh"
 BIN_DIR="$HOME/.local/bin"
 
 # Token must come from the environment, never hardcoded.
+# If it is not set, ask for it silently (input is not echoed or stored).
 if [[ -z "${GITHUB_ZSH_TOKEN:-}" ]]; then
-  echo "Error: set GITHUB_ZSH_TOKEN first, e.g. export GITHUB_ZSH_TOKEN=github_pat_xxx" >&2
+  if [[ -r /dev/tty ]]; then
+    read -rsp "GitHub token for fadedreams/zsh (read-only): " GITHUB_ZSH_TOKEN </dev/tty
+    echo
+  fi
+fi
+if [[ -z "${GITHUB_ZSH_TOKEN:-}" ]]; then
+  echo "Error: set GITHUB_ZSH_TOKEN first, e.g. read -rs GITHUB_ZSH_TOKEN && export GITHUB_ZSH_TOKEN" >&2
   exit 1
 fi
+export GITHUB_ZSH_TOKEN
+
+# Git runs with a one-off credential helper that reads the token from the
+# environment, so it never appears in the remote URL or in the process list.
+git_auth() {
+  git -c credential.helper= \
+      -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_ZSH_TOKEN"; }; f' \
+      "$@"
+}
 
 # Use sudo only when not root and sudo exists
 SUDO=""
@@ -119,12 +135,9 @@ fi
 
 echo "==> Cloning config to $TARGET_DIR"
 if [[ -d "$TARGET_DIR/.git" ]]; then
-  git -C "$TARGET_DIR" pull --ff-only
+  git_auth -C "$TARGET_DIR" pull --ff-only
 else
-  # Token is passed through a one-off credential helper, not stored in the remote URL
-  git -c credential.helper= \
-      -c "credential.helper=!f() { echo username=x-access-token; echo password=$GITHUB_ZSH_TOKEN; }; f" \
-      clone "$REPO_URL" "$TARGET_DIR"
+  git_auth clone "$REPO_URL" "$TARGET_DIR"
 fi
 
 echo "==> Creating directories"
