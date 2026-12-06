@@ -21,6 +21,10 @@
 # Env:
 #   INSTALL_DIR=/usr/local/lib/nodejs   # versions live in $INSTALL_DIR/node-vX-linux-ARCH
 #   BIN_DIR=/usr/local/bin              # node/npm/npx/corepack get symlinked here
+#
+# If BIN_DIR is not already on your PATH, it is appended to the end of your
+# ~/.config/zsh/.zshrc, ~/.zshrc and/or ~/.bashrc (only files that exist; if
+# none exist, ~/.bashrc is created).
 set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/lib/nodejs}"
@@ -198,6 +202,73 @@ resolve_version() {
   printf '%s' "$v"
 }
 
+# ----------------------------------------------------------------- PATH/rc
+# Make sure $BIN_DIR is on PATH for new terminals. Does nothing if it already
+# is (e.g. /usr/local/bin on most distros). Otherwise appends an export line to
+# the end of every existing rc file among:
+#   ZDOTDIR/.zshrc (if ~/.zshenv sets it), ~/.config/zsh/.zshrc, ~/.zshrc, ~/.bashrc
+# and creates ~/.bashrc if none of them exist. Targets the invoking user.
+ensure_bin_on_path() {
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) log "$BIN_DIR is already on PATH."; return 0 ;;
+  esac
+
+  local target_user target_home path_line rc real zd found=0
+  target_user="${SUDO_USER:-$(id -un)}"
+  target_home="$(getent passwd "$target_user" | cut -d: -f6)"
+  if [ -z "$target_home" ] || [ ! -d "$target_home" ]; then
+    warn "Could not find home for $target_user; skipping rc file update."
+    return 0
+  fi
+  # shellcheck disable=SC2016
+  path_line="export PATH=\$PATH:$BIN_DIR"
+
+  add_path_to_rc() {
+    local f="$1"
+    if grep -qs "$BIN_DIR" "$f"; then
+      log "$BIN_DIR already referenced in $f"
+      return 0
+    fi
+    # Make sure the last line ends with a newline before appending
+    if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then
+      printf '\n' >> "$f"
+    fi
+    printf '\n# Node.js\n%s\n' "$path_line" >> "$f"
+    chown "$target_user": "$f" 2>/dev/null || true
+    ok "Added $BIN_DIR to PATH at the end of $f"
+  }
+
+  local candidates=(
+    "$target_home/.config/zsh/.zshrc"
+    "$target_home/.zshrc"
+    "$target_home/.bashrc"
+  )
+  # Honor a custom ZDOTDIR if the user's zsh sets one (e.g. in ~/.zshenv)
+  if [ -r "$target_home/.zshenv" ]; then
+    zd="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+      "$target_home/.zshenv" | tail -n1)"
+    zd="${zd//\$HOME/$target_home}"
+    zd="${zd//\~/$target_home}"
+    if [ -n "$zd" ]; then candidates=("$zd/.zshrc" "${candidates[@]}"); fi
+  fi
+
+  declare -A seen=()
+  for rc in "${candidates[@]}"; do
+    [ -f "$rc" ] || continue
+    real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+    if [ -n "${seen[$real]:-}" ]; then continue; fi
+    seen[$real]=1
+    found=1
+    add_path_to_rc "$rc"
+  done
+
+  if [ "$found" -eq 0 ]; then
+    warn "No zshrc/bashrc found; creating $target_home/.bashrc"
+    add_path_to_rc "$target_home/.bashrc"
+  fi
+  warn "Run 'source ~/.bashrc' (or open a new terminal) to pick up the new PATH."
+}
+
 # ------------------------------------------------------------------ install
 install_node() {
   local ver="$1" name tarball base expected actual b
@@ -232,6 +303,8 @@ install_node() {
   hash -r 2>/dev/null || true
 
   ok "Installed Node.js $("$BIN_DIR/node" -v) and npm $("$BIN_DIR/npm" -v)"
+
+  ensure_bin_on_path
 
   local active
   active="$(command -v node 2>/dev/null || true)"
