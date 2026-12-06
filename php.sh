@@ -10,16 +10,21 @@
 #   Fedora, Arch    -> distro default only (they ship a recent PHP)
 #
 # Usage:
-#   sudo ./install-php.sh             # interactive: pick a version
-#   sudo ./install-php.sh 8.4         # non-interactive: a specific version
-#   sudo ./install-php.sh default     # non-interactive: the distro's own PHP
-#   sudo ./install-php.sh 8.4 --fpm --composer
-#   ./install-php.sh --list           # show the versions this script offers
+#   sudo ./php.sh             # interactive: pick a version
+#   sudo ./php.sh 8.4         # non-interactive: a specific version
+#   sudo ./php.sh default     # non-interactive: the distro's own PHP
+#   sudo ./php.sh 8.4 --fpm --composer
+#   ./php.sh --list           # show the versions this script offers
 #
 # Options:
 #   --minimal    # CLI only, no extra extensions
 #   --fpm        # also install PHP-FPM
 #   --composer   # also install Composer to /usr/local/bin/composer
+#
+# With --composer, Composer's global vendor/bin directory (where tools from
+# `composer global require` land) is added to PATH: a line is appended to the
+# end of every existing ZDOTDIR/.zshrc, ~/.config/zsh/.zshrc, ~/.zshrc and
+# ~/.bashrc of the invoking user, or ~/.bashrc is created if none exist.
 
 set -euo pipefail
 
@@ -29,7 +34,7 @@ warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 SUPPORTED_VERSIONS=(8.5 8.4 8.3 8.2)
@@ -237,6 +242,72 @@ install_composer() {
   ok "$(composer --version 2>/dev/null | head -n1)"
 }
 
+# -------------------------------------------------------------- rc files ----
+# Appends Composer's global vendor/bin to PATH at the END of every existing rc
+# file among:
+#   ZDOTDIR/.zshrc (if ~/.zshenv sets it), ~/.config/zsh/.zshrc, ~/.zshrc, ~/.bashrc
+# and creates ~/.bashrc if none of them exist. Targets the invoking user (the
+# one who ran sudo). Composer uses ~/.composer if it exists, else
+# ${XDG_CONFIG_HOME:-~/.config}/composer, so both are listed (missing dirs on
+# PATH are harmless). Files that already mention composer/vendor/bin are skipped.
+setup_composer_path() {
+  local target_user target_home line rc real zd found=0
+  target_user="${SUDO_USER:-$(id -un)}"
+  target_home="$(getent passwd "$target_user" | cut -d: -f6)"
+  if [ -z "$target_home" ] || [ ! -d "$target_home" ]; then
+    warn "Could not find home for $target_user; skipping rc file update."
+    return 0
+  fi
+  # shellcheck disable=SC2016
+  line='export PATH="$PATH:$HOME/.composer/vendor/bin:${XDG_CONFIG_HOME:-$HOME/.config}/composer/vendor/bin"'
+
+  add_rc_line() {
+    local f="$1"
+    if grep -qs "composer/vendor/bin" "$f"; then
+      log "Composer bin dir already referenced in $f"
+      return 0
+    fi
+    mkdir -p "$(dirname "$f")"
+    # Make sure the last line ends with a newline before appending
+    if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then
+      printf '\n' >> "$f"
+    fi
+    printf '\n# Composer global bin\n%s\n' "$line" >> "$f"
+    chown "$target_user": "$f" 2>/dev/null || true
+    ok "Added Composer global bin to PATH at the end of $f"
+  }
+
+  local candidates=(
+    "$target_home/.config/zsh/.zshrc"
+    "$target_home/.zshrc"
+    "$target_home/.bashrc"
+  )
+  # Honor a custom ZDOTDIR if the user's zsh sets one (e.g. in ~/.zshenv)
+  if [ -r "$target_home/.zshenv" ]; then
+    zd="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+      "$target_home/.zshenv" | tail -n1)"
+    zd="${zd//\$HOME/$target_home}"
+    zd="${zd//\~/$target_home}"
+    if [ -n "$zd" ]; then candidates=("$zd/.zshrc" "${candidates[@]}"); fi
+  fi
+
+  declare -A seen=()
+  for rc in "${candidates[@]}"; do
+    [ -f "$rc" ] || continue
+    real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+    if [ -n "${seen[$real]:-}" ]; then continue; fi
+    seen[$real]=1
+    found=1
+    add_rc_line "$rc"
+  done
+
+  if [ "$found" -eq 0 ]; then
+    warn "No zshrc/bashrc found; creating $target_home/.bashrc"
+    add_rc_line "$target_home/.bashrc"
+  fi
+  log "Run 'source ~/.bashrc' (or open a new terminal) to pick up the new PATH."
+}
+
 # ------------------------------------------------------------------ main ----
 main() {
   if [ "$LIST_ONLY" -eq 1 ]; then
@@ -267,10 +338,11 @@ main() {
 
   if [ "$WITH_COMPOSER" -eq 1 ]; then
     install_composer
+    setup_composer_path
   fi
 
   echo
-  log "PHP is installed system-wide, so no PATH changes or 'source' are needed."
+  log "PHP is installed system-wide, so no PATH changes are needed for php itself."
   [ "$WITH_FPM" -eq 1 ] && log "PHP-FPM installed; manage it with systemctl (service name varies by distro)."
   return 0
 }
