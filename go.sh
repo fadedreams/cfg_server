@@ -4,9 +4,9 @@
 # Supported: Ubuntu, Debian, Fedora, Rocky/Alma/RHEL/CentOS, Arch (and derivatives)
 #
 # Usage:
-#   sudo ./install-go.sh          # interactive: pick from the list or type a version
-#   sudo ./install-go.sh 1.23.4   # non-interactive: install a specific version
-#   ./install-go.sh --list        # just show the 10 latest stable versions
+#   sudo ./go.sh          # interactive: pick from the list or type a version
+#   sudo ./go.sh 1.23.4   # non-interactive: install a specific version
+#   ./go.sh --list        # just show the 10 latest stable versions
 #
 # Env:
 #   INSTALL_DIR=/usr/local        # Go ends up in $INSTALL_DIR/go
@@ -18,7 +18,7 @@ warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local}"
@@ -45,10 +45,10 @@ detect_distro() {
   . /etc/os-release
   local ids="${ID:-} ${ID_LIKE:-}"
   case " $ids " in
-    *" ubuntu "*|*" debian "*)                         PKG="apt" ;;
-    *" fedora "*)                                      PKG="dnf" ;;
+    *" ubuntu "*|*" debian "*)                           PKG="apt" ;;
+    *" fedora "*)                                        PKG="dnf" ;;
     *" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) PKG="dnf" ;;
-    *" arch "*)                                        PKG="pacman" ;;
+    *" arch "*)                                          PKG="pacman" ;;
     *) die "Unsupported distro: ${PRETTY_NAME:-unknown}" ;;
   esac
   log "Detected distro: ${PRETTY_NAME:-$ID} (package manager: $PKG)"
@@ -168,6 +168,64 @@ export PATH=\$PATH:$INSTALL_DIR/go/bin
 EOF
 $SUDO chmod 644 "$PROFILE_SCRIPT"
 
+# PATH setup for interactive non-login shells (~/.bashrc, ~/.zshrc)
+# Under sudo, target the invoking user instead of root.
+TARGET_USER="${SUDO_USER:-$(id -un)}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+PATH_LINE="export PATH=\$PATH:$INSTALL_DIR/go/bin"
+
+add_path_to_rc() {
+  local rc="$1"
+  # Skip if the file already puts Go's bin dir on PATH (any form of the line)
+  if grep -qs "$INSTALL_DIR/go/bin" "$rc"; then
+    log "Go PATH already present in $rc"
+    return 0
+  fi
+  # Make sure the last line ends with a newline before appending
+  if [[ -s "$rc" && -n "$(tail -c1 "$rc")" ]]; then
+    printf '\n' >> "$rc"
+  fi
+  printf '\n# Go\n%s\n' "$PATH_LINE" >> "$rc"
+  chown "$TARGET_USER": "$rc" 2>/dev/null || true
+  ok "Added Go to PATH at the end of $rc"
+}
+
+if [[ -n "$TARGET_HOME" && -d "$TARGET_HOME" ]]; then
+  # Candidate rc files, in order of preference. Only existing ones are touched.
+  RC_CANDIDATES=(
+    "$TARGET_HOME/.config/zsh/.zshrc"
+    "$TARGET_HOME/.zshrc"
+    "$TARGET_HOME/.bashrc"
+  )
+  # Honor a custom ZDOTDIR if the invoking user's zsh uses one (e.g. in ~/.zshenv)
+  if [[ -r "$TARGET_HOME/.zshenv" ]]; then
+    ZD="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+      "$TARGET_HOME/.zshenv" | tail -n1)"
+    ZD="${ZD//\$HOME/$TARGET_HOME}"
+    ZD="${ZD//\~/$TARGET_HOME}"
+    [[ -n "$ZD" ]] && RC_CANDIDATES=("$ZD/.zshrc" "${RC_CANDIDATES[@]}")
+  fi
+
+  FOUND_RC=0
+  declare -A SEEN=()
+  for rc in "${RC_CANDIDATES[@]}"; do
+    [[ -f "$rc" ]] || continue
+    real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+    [[ -n "${SEEN[$real]:-}" ]] && continue
+    SEEN[$real]=1
+    FOUND_RC=1
+    add_path_to_rc "$rc"
+  done
+
+  # None of the rc files exist: create ~/.bashrc with the PATH line
+  if [[ $FOUND_RC -eq 0 ]]; then
+    warn "No zshrc/bashrc found; creating $TARGET_HOME/.bashrc"
+    add_path_to_rc "$TARGET_HOME/.bashrc"
+  fi
+else
+  warn "Could not find home for $TARGET_USER; skipping rc file update"
+fi
+
 export PATH="$PATH:$INSTALL_DIR/go/bin"
 ok "Installed: $("$INSTALL_DIR/go/bin/go" version)"
-warn "Run 'source $PROFILE_SCRIPT' or open a new shell to get 'go' on your PATH."
+warn "Run 'source ~/.bashrc' (or open a new terminal) to get 'go' on your PATH."
