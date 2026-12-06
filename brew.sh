@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# install-brew-linux.sh
+# brew.sh
 # Install Homebrew on Linux (Linuxbrew) on most major distributions.
 # Docs: https://docs.brew.sh/Homebrew-on-Linux
 #
@@ -10,7 +10,11 @@
 #   pacman  Arch, Manjaro, EndeavourOS ...
 #   zypper  openSUSE, SLES
 #
-# Usage:  ./install-brew-linux.sh        (run as a NORMAL user with sudo access)
+# Usage:  ./brew.sh        (run as a NORMAL user with sudo access)
+#
+# Shell setup: the `brew shellenv` line is appended to the end of every existing
+# file among ZDOTDIR/.zshrc, ~/.config/zsh/.zshrc, ~/.zshrc, ~/.bashrc and the
+# fish config. If none exist, the file for your login shell is created.
 
 set -euo pipefail
 
@@ -51,6 +55,10 @@ fi
 if [ -x "$BREW_BIN" ] || command -v brew >/dev/null 2>&1; then
   info "Homebrew is already installed: $(command -v brew || echo "$BREW_BIN")"
   ALREADY_INSTALLED=1
+  # Homebrew in a non-default location (e.g. ~/.linuxbrew): use that one
+  if [ ! -x "$BREW_BIN" ] && command -v brew >/dev/null 2>&1; then
+    BREW_BIN="$(command -v brew)"
+  fi
 else
   ALREADY_INSTALLED=0
 fi
@@ -130,25 +138,72 @@ fi
 [ -x "$BREW_BIN" ] || die "Homebrew not found at ${BREW_BIN} after install."
 
 # ---------------------------------------------------------------- shell configuration
+# shellcheck disable=SC2016
 SHELLENV_BASH="eval \"\$(${BREW_BIN} shellenv)\""
 SHELLENV_FISH="eval (${BREW_BIN} shellenv)"
 
-add_line() {  # add_line <file> <line>
+# add_line <file> <line>: append at the END of <file> unless it already has a
+# `brew shellenv` line. Creates the file if needed.
+add_line() {
   local file="$1" line="$2"
   mkdir -p "$(dirname "$file")"
   touch "$file"
-  if ! grep -qsF "$line" "$file"; then
-    printf '\n# Homebrew\n%s\n' "$line" >> "$file"
-    info "Added Homebrew to ${file}"
+  if grep -qs "brew shellenv" "$file"; then
+    info "Homebrew already configured in ${file}"
+    return 0
   fi
+  # Make sure the last line ends with a newline before appending
+  if [ -s "$file" ] && [ -n "$(tail -c1 "$file")" ]; then
+    printf '\n' >> "$file"
+  fi
+  printf '\n# Homebrew\n%s\n' "$line" >> "$file"
+  info "Added Homebrew to the end of ${file}"
 }
 
+# Candidate rc files, in order of preference. Only existing ones are touched.
+RC_CANDIDATES=(
+  "$HOME/.config/zsh/.zshrc"
+  "$HOME/.zshrc"
+  "$HOME/.bashrc"
+)
+# Honor a custom ZDOTDIR if zsh is configured with one (env var or ~/.zshenv)
+ZD="${ZDOTDIR:-}"
+if [ -z "$ZD" ] && [ -r "$HOME/.zshenv" ]; then
+  ZD="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+    "$HOME/.zshenv" | tail -n1)"
+  ZD="${ZD//\$HOME/$HOME}"
+  ZD="${ZD//\~/$HOME}"
+fi
+if [ -n "$ZD" ]; then RC_CANDIDATES=("$ZD/.zshrc" "${RC_CANDIDATES[@]}"); fi
+
+FOUND_RC=0
+declare -A SEEN=()
+for rc in "${RC_CANDIDATES[@]}"; do
+  [ -f "$rc" ] || continue
+  real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+  if [ -n "${SEEN[$real]:-}" ]; then continue; fi
+  SEEN[$real]=1
+  FOUND_RC=1
+  add_line "$rc" "$SHELLENV_BASH"
+done
+
+# fish uses different syntax, so handle its config separately
+FISH_CFG="$HOME/.config/fish/config.fish"
 LOGIN_SHELL="$(basename "${SHELL:-/bin/bash}")"
-case "$LOGIN_SHELL" in
-  zsh)  add_line "$HOME/.zshrc" "$SHELLENV_BASH" ;;
-  fish) add_line "$HOME/.config/fish/config.fish" "$SHELLENV_FISH" ;;
-  *)    add_line "$HOME/.bashrc" "$SHELLENV_BASH" ;;
-esac
+if [ -f "$FISH_CFG" ] || [ "$LOGIN_SHELL" = "fish" ]; then
+  FOUND_RC=1
+  add_line "$FISH_CFG" "$SHELLENV_FISH"
+fi
+
+# None of the rc files exist: create the one for the login shell
+if [ "$FOUND_RC" -eq 0 ]; then
+  case "$LOGIN_SHELL" in
+    zsh) warn "No shell rc file found; creating $HOME/.zshrc"
+         add_line "$HOME/.zshrc" "$SHELLENV_BASH" ;;
+    *)   warn "No shell rc file found; creating $HOME/.bashrc"
+         add_line "$HOME/.bashrc" "$SHELLENV_BASH" ;;
+  esac
+fi
 
 # Make brew available to the rest of this script / current session
 eval "$("$BREW_BIN" shellenv)"
