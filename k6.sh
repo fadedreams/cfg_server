@@ -2,10 +2,18 @@
 # Universal k6 installer for Linux
 # Supports: Debian/Ubuntu (+Mint, Pop, Kali...), Fedora/RHEL/Rocky/Alma/CentOS (dnf/yum),
 #           Arch/Manjaro/EndeavourOS, Alpine, openSUSE, and a generic binary fallback.
-# Usage:  chmod +x install-k6.sh && ./install-k6.sh
-#         FORCE_BINARY=1 ./install-k6.sh   # skip package managers, install the release tarball
+# Usage:  chmod +x k6.sh && ./k6.sh
+#         FORCE_BINARY=1 ./k6.sh   # skip package managers, install the release tarball
+#         FORCE=1 ./k6.sh          # reinstall even if k6 is already installed
+#
+# Shell setup: if k6 ends up in /usr/local/bin (binary install) and that
+# directory is not on your PATH, a line is appended to the end of every existing
+# ZDOTDIR/.zshrc, ~/.config/zsh/.zshrc, ~/.zshrc and ~/.bashrc (or ~/.bashrc is
+# created if none exist). Package-manager installs are already on PATH.
 
 set -euo pipefail
+
+BIN_DIR="/usr/local/bin"
 
 log()  { printf '\033[1;34m[k6]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[k6]\033[0m %s\n' "$*" >&2; }
@@ -110,15 +118,85 @@ install_binary() {
   [ -n "$tag" ] || die "Could not determine the latest k6 version."
 
   local tmp; tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  # Expand $tmp now: it is local, so it would be unset when the EXIT trap fires
+  trap "rm -rf '$tmp'" EXIT
   local url="https://github.com/grafana/k6/releases/download/${tag}/k6-${tag}-linux-${arch}.tar.gz"
   log "Downloading ${url}"
   fetch "$url" > "$tmp/k6.tar.gz"
   tar -xzf "$tmp/k6.tar.gz" -C "$tmp"
-  $SUDO install -m 0755 "$tmp"/k6-*/k6 /usr/local/bin/k6
+  $SUDO install -m 0755 "$tmp"/k6-*/k6 "$BIN_DIR/k6"
+  BINARY_INSTALLED=1
+}
+
+# ---- PATH / rc files ---------------------------------------------------------
+# Appends $BIN_DIR to PATH at the END of every existing rc file among:
+#   ZDOTDIR/.zshrc (if ~/.zshenv sets it), ~/.config/zsh/.zshrc, ~/.zshrc, ~/.bashrc
+# and creates ~/.bashrc if none of them exist. Does nothing if $BIN_DIR is
+# already on PATH. Targets the invoking user (also under sudo).
+ensure_bin_on_path() {
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) log "$BIN_DIR is already on PATH."; return 0 ;;
+  esac
+
+  local target_user target_home line rc real zd found=0
+  target_user="${SUDO_USER:-$(id -un)}"
+  target_home="$(getent passwd "$target_user" | cut -d: -f6)"
+  if [ -z "$target_home" ] || [ ! -d "$target_home" ]; then
+    warn "Could not find home for $target_user; skipping rc file update."
+    return 0
+  fi
+  # shellcheck disable=SC2016
+  line="export PATH=\$PATH:$BIN_DIR"
+
+  add_rc_line() {
+    local f="$1"
+    if grep -qs "$BIN_DIR" "$f"; then
+      log "$BIN_DIR already referenced in $f"
+      return 0
+    fi
+    # Make sure the last line ends with a newline before appending
+    if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then
+      printf '\n' >> "$f"
+    fi
+    printf '\n# k6\n%s\n' "$line" >> "$f"
+    chown "$target_user": "$f" 2>/dev/null || true
+    log "Added $BIN_DIR to PATH at the end of $f"
+  }
+
+  local candidates=(
+    "$target_home/.config/zsh/.zshrc"
+    "$target_home/.zshrc"
+    "$target_home/.bashrc"
+  )
+  # Honor a custom ZDOTDIR if the user's zsh sets one (e.g. in ~/.zshenv)
+  if [ -r "$target_home/.zshenv" ]; then
+    zd="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+      "$target_home/.zshenv" | tail -n1)"
+    zd="${zd//\$HOME/$target_home}"
+    zd="${zd//\~/$target_home}"
+    if [ -n "$zd" ]; then candidates=("$zd/.zshrc" "${candidates[@]}"); fi
+  fi
+
+  declare -A seen=()
+  for rc in "${candidates[@]}"; do
+    [ -f "$rc" ] || continue
+    real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+    if [ -n "${seen[$real]:-}" ]; then continue; fi
+    seen[$real]=1
+    found=1
+    add_rc_line "$rc"
+  done
+
+  if [ "$found" -eq 0 ]; then
+    warn "No zshrc/bashrc found; creating $target_home/.bashrc"
+    add_rc_line "$target_home/.bashrc"
+  fi
+  warn "Run 'source ~/.bashrc' (or open a new terminal) to pick up the new PATH."
 }
 
 # ---- main --------------------------------------------------------------------
+BINARY_INSTALLED=0
+
 if [ "${FORCE_BINARY:-0}" = "1" ]; then
   install_binary
 elif is_like debian ubuntu; then
@@ -136,8 +214,14 @@ else
   install_binary
 fi
 
+if [ "$BINARY_INSTALLED" -eq 1 ]; then
+  ensure_bin_on_path
+fi
+
 if have k6; then
   log "Success: $(k6 version | head -n1)"
+elif [ -x "$BIN_DIR/k6" ]; then
+  log "Success: $("$BIN_DIR/k6" version | head -n1)"
 else
-  die "Installation finished but 'k6' is not in PATH."
+  die "Installation finished but 'k6' was not found."
 fi
