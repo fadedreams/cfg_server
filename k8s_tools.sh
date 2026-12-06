@@ -21,7 +21,8 @@
 #   TESTKUBE_VERSION=2.15.0
 #
 # Network robustness:
-#   - every curl call is retried (default 5 times, CURL_TRIES=n to change) on
+#   - every curl call is retried (default 5 times, CURL_TRIES=n to change; connect
+#     timeout 45s, CURL_CONNECT_TIMEOUT=n to change; stalled transfers abort after 60s) on
 #     transient errors such as "TLS connect error ... unexpected eof" or
 #     connection resets; HTTP errors (404 etc.) are not retried.
 #   - one failing component no longer aborts the others; failures are listed at
@@ -54,7 +55,7 @@ curl() {
   local tries="${CURL_TRIES:-5}" n=1 rc=0
   while :; do
     rc=0
-    command curl --connect-timeout 15 "$@" || rc=$?
+    command curl --connect-timeout "${CURL_CONNECT_TIMEOUT:-45}" --speed-limit 1024 --speed-time 60 "$@" || rc=$?
     [[ $rc -eq 0 ]] && return 0
     [[ $rc -eq 22 ]] && return "$rc"
     if [[ $n -ge $tries ]]; then
