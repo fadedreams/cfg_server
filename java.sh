@@ -4,22 +4,27 @@
 #            Arch (and derivatives such as Manjaro/EndeavourOS)
 #
 # Usage:
-#   ./install-java.sh            # interactive: pick a version from a menu
-#   ./install-java.sh 21         # non-interactive: 8 | 11 | 17 | 21 | 25 | latest
-#   ./install-java.sh 17 --jre   # runtime only (headless JRE, no javac)
+#   ./java.sh            # interactive: pick a version from a menu
+#   ./java.sh 21         # non-interactive: 8 | 11 | 17 | 21 | 25 | latest
+#   ./java.sh 17 --jre   # runtime only (headless JRE, no javac)
 #
 # Run as a normal user (not with sudo). The script calls sudo only for the
 # package manager. Running as root works too.
 #
 # Env:
 #   JAVA_DEFAULT=21     # version used when the menu is skipped / Enter is pressed
+#
+# After installing, a JAVA_HOME export is appended to the end of your
+# ~/.config/zsh/.zshrc, ~/.zshrc and/or ~/.bashrc (only files that exist; if
+# none exist, ~/.bashrc is created). It is resolved at shell start from the
+# active `java`, so switching versions with update-alternatives keeps working.
 set -euo pipefail
 
 log()  { printf '\033[1;34m[*]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 
 JAVA_DEFAULT="${JAVA_DEFAULT:-21}"
 VERSION=""
@@ -106,6 +111,70 @@ apt_install_with_repair() {
   die "Could not install $pkg. Run 'sudo dpkg --configure -a' and read the FIRST error."
 }
 
+# ---------- shell rc setup (JAVA_HOME) ----------
+
+# Appends a JAVA_HOME export to the END of every existing rc file among:
+#   ZDOTDIR/.zshrc (if ~/.zshenv sets it), ~/.config/zsh/.zshrc, ~/.zshrc, ~/.bashrc
+# and creates ~/.bashrc if none of them exist. Targets the invoking user.
+# Files that already mention JAVA_HOME are left alone.
+setup_java_home_rc() {
+  local target_user target_home rc real zd found=0
+  # shellcheck disable=SC2016
+  local line='command -v java >/dev/null 2>&1 && export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"'
+
+  target_user="${SUDO_USER:-$(id -un)}"
+  target_home="$(getent passwd "$target_user" | cut -d: -f6)"
+  if [[ -z "$target_home" || ! -d "$target_home" ]]; then
+    warn "Could not find home for $target_user; skipping rc file update."
+    return 0
+  fi
+
+  add_java_home() {
+    local f="$1"
+    if grep -qs "JAVA_HOME" "$f"; then
+      log "JAVA_HOME already referenced in $f"
+      return 0
+    fi
+    # Make sure the last line ends with a newline before appending
+    if [[ -s "$f" && -n "$(tail -c1 "$f")" ]]; then
+      printf '\n' >> "$f"
+    fi
+    printf '\n# Java\n%s\n' "$line" >> "$f"
+    chown "$target_user": "$f" 2>/dev/null || true
+    ok "Added JAVA_HOME to the end of $f"
+  }
+
+  local candidates=(
+    "$target_home/.config/zsh/.zshrc"
+    "$target_home/.zshrc"
+    "$target_home/.bashrc"
+  )
+  # Honor a custom ZDOTDIR if the user's zsh sets one (e.g. in ~/.zshenv)
+  if [[ -r "$target_home/.zshenv" ]]; then
+    zd="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+      "$target_home/.zshenv" | tail -n1)"
+    zd="${zd//\$HOME/$target_home}"
+    zd="${zd//\~/$target_home}"
+    if [[ -n "$zd" ]]; then candidates=("$zd/.zshrc" "${candidates[@]}"); fi
+  fi
+
+  declare -A seen=()
+  for rc in "${candidates[@]}"; do
+    [[ -f "$rc" ]] || continue
+    real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+    if [[ -n "${seen[$real]:-}" ]]; then continue; fi
+    seen[$real]=1
+    found=1
+    add_java_home "$rc"
+  done
+
+  if [[ $found -eq 0 ]]; then
+    warn "No zshrc/bashrc found; creating $target_home/.bashrc"
+    add_java_home "$target_home/.bashrc"
+  fi
+  log "Run 'source ~/.bashrc' (or open a new terminal) to pick up JAVA_HOME."
+}
+
 # ---------- main function ----------
 
 install_java() {
@@ -148,6 +217,8 @@ install_java() {
     jh="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
     log "JAVA_HOME is likely:  $jh"
   fi
+
+  setup_java_home_rc
 }
 
 # ---------- arg parsing ----------
