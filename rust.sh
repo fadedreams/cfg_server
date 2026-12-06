@@ -4,10 +4,10 @@
 # Supported: Ubuntu, Debian, Fedora, Rocky/Alma/RHEL/CentOS, Arch (and derivatives)
 #
 # Usage:
-#   ./install-rust.sh               # interactive: pick stable/beta/nightly or a version
-#   ./install-rust.sh stable        # non-interactive: stable | beta | nightly
-#   ./install-rust.sh 1.80.0        # non-interactive: a specific version
-#   ./install-rust.sh --minimal     # use the minimal profile (rustc, cargo, rust-std only)
+#   ./rust.sh               # interactive: pick stable/beta/nightly or a version
+#   ./rust.sh stable        # non-interactive: stable | beta | nightly
+#   ./rust.sh 1.80.0        # non-interactive: a specific version
+#   ./rust.sh --minimal     # use the minimal profile (rustc, cargo, rust-std only)
 #
 # Run as a normal user (not with sudo). The script calls sudo only to install
 # system packages (curl, a C compiler/linker). Running as root installs Rust
@@ -16,6 +16,11 @@
 # Env:
 #   CARGO_HOME=$HOME/.cargo         # where cargo and binaries live
 #   RUSTUP_HOME=$HOME/.rustup       # where toolchains live
+#
+# Shell setup: rustup is run with --no-modify-path and this script instead
+# appends `. "$CARGO_HOME/env"` to the end of every existing file among
+# ZDOTDIR/.zshrc, ~/.config/zsh/.zshrc, ~/.zshrc and ~/.bashrc. If none exist,
+# ~/.bashrc is created.
 
 set -euo pipefail
 
@@ -25,7 +30,7 @@ warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 DIST_BASE="https://static.rust-lang.org/rustup/dist"
@@ -130,6 +135,69 @@ validate_toolchain() {
   esac
 }
 
+# -------------------------------------------------------------- rc files ----
+# Appends `. "<CARGO_HOME>/env"` to the END of every existing rc file among:
+#   ZDOTDIR/.zshrc (env var or ~/.zshenv), ~/.config/zsh/.zshrc, ~/.zshrc, ~/.bashrc
+# and creates ~/.bashrc if none of them exist. Files that already source a
+# cargo env file are left alone.
+setup_rc() {
+  local cargo_home="${CARGO_HOME:-$HOME/.cargo}" env_ref line rc real zd found=0
+
+  # Keep $HOME unexpanded in the rc line when CARGO_HOME is the default
+  if [ "$cargo_home" = "$HOME/.cargo" ]; then
+    # shellcheck disable=SC2016
+    env_ref='$HOME/.cargo/env'
+  else
+    env_ref="$cargo_home/env"
+  fi
+  line=". \"$env_ref\""
+
+  add_rc_line() {
+    local f="$1"
+    if grep -qs -e 'cargo/env' -e "$env_ref" "$f"; then
+      log "Cargo env already sourced in $f"
+      return 0
+    fi
+    mkdir -p "$(dirname "$f")"
+    # Make sure the last line ends with a newline before appending
+    if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then
+      printf '\n' >> "$f"
+    fi
+    printf '\n# Rust (rustup)\n%s\n' "$line" >> "$f"
+    ok "Added cargo env to the end of $f"
+  }
+
+  local candidates=(
+    "$HOME/.config/zsh/.zshrc"
+    "$HOME/.zshrc"
+    "$HOME/.bashrc"
+  )
+  # Honor a custom ZDOTDIR if zsh is configured with one (env var or ~/.zshenv)
+  zd="${ZDOTDIR:-}"
+  if [ -z "$zd" ] && [ -r "$HOME/.zshenv" ]; then
+    zd="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\{0,1\}ZDOTDIR=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\2/p' \
+      "$HOME/.zshenv" | tail -n1)"
+    zd="${zd//\$HOME/$HOME}"
+    zd="${zd//\~/$HOME}"
+  fi
+  if [ -n "$zd" ]; then candidates=("$zd/.zshrc" "${candidates[@]}"); fi
+
+  declare -A seen=()
+  for rc in "${candidates[@]}"; do
+    [ -f "$rc" ] || continue
+    real="$(readlink -f "$rc" 2>/dev/null || echo "$rc")"
+    if [ -n "${seen[$real]:-}" ]; then continue; fi
+    seen[$real]=1
+    found=1
+    add_rc_line "$rc"
+  done
+
+  if [ "$found" -eq 0 ]; then
+    warn "No zshrc/bashrc found; creating $HOME/.bashrc"
+    add_rc_line "$HOME/.bashrc"
+  fi
+}
+
 # --------------------------------------------------------------- install ----
 install_rust() {
   local url="${DIST_BASE}/${TARGET}/rustup-init"
@@ -151,7 +219,8 @@ install_rust() {
   chmod +x "${tmp}/rustup-init"
 
   log "Installing Rust (${TOOLCHAIN}, profile: ${PROFILE}) to ${CARGO_HOME:-$HOME/.cargo}"
-  "${tmp}/rustup-init" -y --default-toolchain "$TOOLCHAIN" --profile "$PROFILE"
+  # --no-modify-path: shell setup is handled by setup_rc below
+  "${tmp}/rustup-init" -y --no-modify-path --default-toolchain "$TOOLCHAIN" --profile "$PROFILE"
 
   # Apply PATH inside this script so the version checks below work
   # shellcheck disable=SC1091
@@ -160,7 +229,10 @@ install_rust() {
   ok "$(rustc --version)"
   ok "$(cargo --version)"
   echo
-  log "PATH is set via ${CARGO_HOME:-$HOME/.cargo}/env (rustup also edits your shell profile)."
+
+  setup_rc
+
+  echo
   warn "Your current terminal is not updated (a script can't change its parent shell)."
   warn "Run now:  source \"${CARGO_HOME:-\$HOME/.cargo}/env\"   (or open a new shell)"
 }
