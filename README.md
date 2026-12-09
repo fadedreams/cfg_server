@@ -32,17 +32,11 @@ bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/
 bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/k6.sh?$(date +%s)")
 ```
 ``` bash
-bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/vi.sh?$(date +%s)")
-```
-``` bash
 bash <(curl -fsSL https://raw.githubusercontent.com/fadedreams/cfg_server/main/brew.sh)
 
 ```
 ``` bash
 bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/opm.sh?$(date +%s)")
-```
-``` bash
-bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/selkies.sh?$(date +%s)") :24680
 ```
 ``` bash
 bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/kafka.sh?$(date +%s)")
@@ -55,4 +49,10 @@ bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/
 ```
 ``` bash
 bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/elk9.sh?$(date +%s)")
+```
+``` bash
+bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/selkies.sh?$(date +%s)") :24680
+```
+``` bash
+bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/vi.sh?$(date +%s)")
 ```
