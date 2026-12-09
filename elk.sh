@@ -37,7 +37,7 @@ if command -v apt-get >/dev/null 2>&1; then
     | $SUDO tee /etc/apt/sources.list.d/elastic-${ELK_MAJOR}.x.list >/dev/null
   $SUDO apt-get update -y
   log "Installing: $PKGS"
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y $PKGS
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y $PKGS
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   PM=$(command -v dnf || command -v yum)
   log "Adding Elastic ${ELK_MAJOR}.x yum repository"

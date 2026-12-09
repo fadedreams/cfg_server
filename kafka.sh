@@ -1,114 +1,113 @@
 #!/usr/bin/env bash
-# Install Elasticsearch, Logstash and Kibana from Elastic's official package repo.
+# Install the latest Apache Kafka (KRaft mode) into ~/kafka_<scala>-<version>
+# Works on Debian/Ubuntu (apt), Fedora/RHEL (dnf/yum), Arch (pacman), openSUSE (zypper).
 # Usage:
-#   bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/elk.sh?$(date +%s)")
+#   bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/kafka.sh?$(date +%s)")
 # Optional env vars:
-#   ELK_MAJOR=9        major version line to track (installs the newest release in it)
-#   ES_HEAP=2g         JVM heap for Elasticsearch (default: auto-sized by Elasticsearch)
-#   KIBANA_PUBLIC=1    make Kibana listen on 0.0.0.0 instead of localhost only
-#   SKIP_LOGSTASH=1    install only Elasticsearch + Kibana
+#   KAFKA_VERSION=4.3.1   pin a version instead of auto-detecting the latest
+#   SCALA_VERSION=2.13    Scala build to download
 set -euo pipefail
 
-ELK_MAJOR="${ELK_MAJOR:-9}"
+SCALA_VERSION="${SCALA_VERSION:-2.13}"
+BASE_URL="https://downloads.apache.org/kafka"
+ARCHIVE_URL="https://archive.apache.org/dist/kafka"
 
-log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33mwarn:\033[0m %s\n' "$*"; }
-err()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+err() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 SUDO=""
-[ "$(id -u)" -ne 0 ] && SUDO="sudo"
-
-PKGS="elasticsearch kibana"
-[ -z "${SKIP_LOGSTASH:-}" ] && PKGS="elasticsearch logstash kibana"
-
-# --- kernel setting required by Elasticsearch ---
-log "Setting vm.max_map_count"
-echo 'vm.max_map_count=262144' | $SUDO tee /etc/sysctl.d/99-elasticsearch.conf >/dev/null
-$SUDO sysctl -q -p /etc/sysctl.d/99-elasticsearch.conf || true
-
-# --- add Elastic repo and install ---
-if command -v apt-get >/dev/null 2>&1; then
-  log "Adding Elastic ${ELK_MAJOR}.x apt repository"
-  $SUDO apt-get update -y
-  $SUDO apt-get install -y curl gpg apt-transport-https ca-certificates
-  curl -fsSL https://artifacts.elastic.co/GPG-KEY-elasticsearch \
-    | $SUDO gpg --dearmor --yes -o /usr/share/keyrings/elastic-keyring.gpg
-  echo "deb [signed-by=/usr/share/keyrings/elastic-keyring.gpg] https://artifacts.elastic.co/packages/${ELK_MAJOR}.x/apt stable main" \
-    | $SUDO tee /etc/apt/sources.list.d/elastic-${ELK_MAJOR}.x.list >/dev/null
-  $SUDO apt-get update -y
-  log "Installing: $PKGS"
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y $PKGS
-elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
-  PM=$(command -v dnf || command -v yum)
-  log "Adding Elastic ${ELK_MAJOR}.x yum repository"
-  $SUDO rpm --import https://artifacts.elastic.co/GPG-KEY-elasticsearch
-  $SUDO tee /etc/yum.repos.d/elastic-${ELK_MAJOR}.x.repo >/dev/null <<EOF
-[elastic-${ELK_MAJOR}.x]
-name=Elastic repository for ${ELK_MAJOR}.x packages
-baseurl=https://artifacts.elastic.co/packages/${ELK_MAJOR}.x/yum
-gpgcheck=1
-gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch
-enabled=1
-autorefresh=1
-type=rpm-md
-EOF
-  log "Installing: $PKGS"
-  $SUDO "$PM" install -y $PKGS
-else
-  err "Unsupported package manager (need apt, dnf or yum)."
+if [ "$(id -u)" -ne 0 ]; then
+  command -v sudo >/dev/null 2>&1 || err "Run as root or install sudo."
+  SUDO="sudo"
 fi
 
-# --- optional heap size ---
-if [ -n "${ES_HEAP:-}" ]; then
-  log "Setting Elasticsearch heap to ${ES_HEAP}"
-  printf -- "-Xms%s\n-Xmx%s\n" "$ES_HEAP" "$ES_HEAP" \
-    | $SUDO tee /etc/elasticsearch/jvm.options.d/heap.options >/dev/null
+# --- dependencies (Kafka 4.x needs Java 17+) ---
+java_ok() {
+  command -v java >/dev/null 2>&1 || return 1
+  local v
+  v=$(java -version 2>&1 | awk -F\" '/version/ {print $2}' | cut -d. -f1)
+  [ "${v:-0}" -ge 17 ]
+}
+
+install_deps() {
+  if command -v apt-get >/dev/null 2>&1; then
+    $SUDO apt-get update -y
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y wget curl tar
+    java_ok || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y openjdk-21-jre-headless \
+      || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y openjdk-17-jre-headless
+  elif command -v dnf >/dev/null 2>&1; then
+    $SUDO dnf install -y wget curl tar
+    java_ok || $SUDO dnf install -y java-21-openjdk-headless || $SUDO dnf install -y java-17-openjdk-headless
+  elif command -v yum >/dev/null 2>&1; then
+    $SUDO yum install -y wget curl tar
+    java_ok || $SUDO yum install -y java-21-openjdk-headless || $SUDO yum install -y java-17-openjdk-headless
+  elif command -v pacman >/dev/null 2>&1; then
+    $SUDO pacman -Sy --noconfirm --needed wget curl tar
+    java_ok || $SUDO pacman -S --noconfirm --needed jre21-openjdk-headless \
+      || $SUDO pacman -S --noconfirm --needed jre17-openjdk-headless
+  elif command -v zypper >/dev/null 2>&1; then
+    $SUDO zypper --non-interactive install wget curl tar
+    java_ok || $SUDO zypper --non-interactive install java-21-openjdk-headless \
+      || $SUDO zypper --non-interactive install java-17-openjdk-headless
+  else
+    err "Unsupported distro. Install wget, curl, tar and Java 17+ manually, then re-run."
+  fi
+}
+
+log "Checking dependencies"
+install_deps
+java_ok || err "Java 17+ is required but was not found after install."
+
+# --- detect latest version ---
+if [ -z "${KAFKA_VERSION:-}" ]; then
+  log "Detecting latest Kafka version"
+  KAFKA_VERSION=$(curl -fsSL "$BASE_URL/" \
+    | grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+/"' \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
+    | sort -V | tail -1)
+  [ -n "$KAFKA_VERSION" ] || err "Could not detect latest version; set KAFKA_VERSION=x.y.z"
 fi
 
-# --- optional public Kibana ---
-if [ -n "${KIBANA_PUBLIC:-}" ]; then
-  log "Kibana will listen on 0.0.0.0:5601"
-  grep -q '^server.host:' /etc/kibana/kibana.yml \
-    || echo 'server.host: "0.0.0.0"' | $SUDO tee -a /etc/kibana/kibana.yml >/dev/null
+NAME="kafka_${SCALA_VERSION}-${KAFKA_VERSION}"
+TGZ="${NAME}.tgz"
+log "Installing Kafka ${KAFKA_VERSION}"
+
+# --- download & extract ---
+cd ~
+if [ ! -f "$TGZ" ]; then
+  wget -q --show-progress "$BASE_URL/${KAFKA_VERSION}/${TGZ}" \
+    || wget -q --show-progress "$ARCHIVE_URL/${KAFKA_VERSION}/${TGZ}" \
+    || err "Download failed for ${TGZ}"
+fi
+tar -xzf "$TGZ"
+
+# stable symlink so paths don't change between upgrades
+ln -sfn "$HOME/$NAME" "$HOME/kafka"
+cd "$HOME/$NAME"
+
+# --- format KRaft storage (first run only) ---
+LOG_DIR="$HOME/kafka-logs"
+CONF="config/server.properties"
+sed -i "s|^log.dirs=.*|log.dirs=${LOG_DIR}|" "$CONF"
+
+if [ ! -f "${LOG_DIR}/meta.properties" ]; then
+  log "Formatting KRaft storage"
+  CLUSTER_ID=$(bin/kafka-storage.sh random-uuid)
+  bin/kafka-storage.sh format --standalone -t "$CLUSTER_ID" -c "$CONF"
 fi
 
-# --- start Elasticsearch ---
-log "Starting Elasticsearch"
-$SUDO systemctl daemon-reload
-$SUDO systemctl enable --now elasticsearch
+# --- PATH ---
+RC="$HOME/.bashrc"
+[ -n "${ZSH_VERSION:-}" ] || [ "$(basename "${SHELL:-bash}")" = "zsh" ] && RC="$HOME/.zshrc"
+grep -qs 'kafka/bin' "$RC" || echo 'export PATH="$HOME/kafka/bin:$PATH"' >> "$RC"
 
-log "Waiting for Elasticsearch to come up (up to ~2 min)"
-for _ in $(seq 1 60); do
-  code=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:9200 || true)
-  [ "$code" = "401" ] || [ "$code" = "200" ] && break
-  sleep 2
-done
-[ "$code" = "401" ] || [ "$code" = "200" ] || err "Elasticsearch did not start; check: journalctl -u elasticsearch"
-
-# --- credentials + Kibana enrollment ---
-ELASTIC_PW=$($SUDO /usr/share/elasticsearch/bin/elasticsearch-reset-password -u elastic -a -b -s)
-KB_TOKEN=$($SUDO /usr/share/elasticsearch/bin/elasticsearch-create-enrollment-token -s kibana)
-
-log "Enrolling and starting Kibana"
-$SUDO /usr/share/kibana/bin/kibana-setup --enrollment-token "$KB_TOKEN"
-$SUDO systemctl enable --now kibana
-
-# --- Logstash ---
-if [ -z "${SKIP_LOGSTASH:-}" ]; then
-  $SUDO systemctl enable logstash
-  warn "Logstash is enabled but not started: add a pipeline in /etc/logstash/conf.d/*.conf first, then: sudo systemctl start logstash"
-fi
-
-log "Done."
+log "Done. Kafka ${KAFKA_VERSION} is in ~/${NAME} (symlink: ~/kafka)"
 cat <<EOF
 
-Elasticsearch : https://localhost:9200   (user: elastic)
-Password      : ${ELASTIC_PW}
-Kibana        : http://localhost:5601    (log in with the elastic user)
+Start the broker:
+  ~/kafka/bin/kafka-server-start.sh ~/kafka/config/server.properties
+  (or in background: ~/kafka/bin/kafka-server-start.sh -daemon ~/kafka/config/server.properties)
 
-Save the password now; it isn't stored anywhere.
-Test: curl -k -u elastic:'<password>' https://localhost:9200
-
-Remote access to Kibana: re-run with KIBANA_PUBLIC=1, or put a reverse proxy in front.
-Open ports 5601 (and 9200 only if you really need it) in your firewall.
+Quick test:
+  ~/kafka/bin/kafka-topics.sh --create --topic test --bootstrap-server localhost:9092
 EOF
