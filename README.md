@@ -47,3 +47,6 @@ bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/
 ``` bash
 bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/kafka.sh?$(date +%s)")
 ```
+``` bash
+bash <(curl -fsSL "https://raw.githubusercontent.com/fadedreams/cfg_server/main/elk.sh?$(date +%s)")
+```
